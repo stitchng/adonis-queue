@@ -49,7 +49,7 @@
   },
   "dependencies": {
     "@adonisjs/generic-exceptions": "2.0.1",
-    "debug": "3.2.7",
+    "debug": "4.4.3",
     "lodash": "4.17.21"
   },
   "peerDependencies": {
