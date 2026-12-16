@@ -62,7 +62,7 @@
     }
   },
   "devDependencies": {
-    "japa": "^2.0.5",
+    "japa": "^4.0.0",
     "japa-cli": "^1.0.1",
     "nyc": "^13.0.1",
     "semver": "^5.5.0",
