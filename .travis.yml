@@ -8,6 +8,9 @@ node_js:
   
 sudo: false
 
+services:
+  - redis-server
+
 install:
   - npm install
   

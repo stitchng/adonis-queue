@@ -5,7 +5,8 @@ const { ServiceProvider } = require('@adonisjs/fold')
 class QueueProvider extends ServiceProvider {
   /**
    * Registers manager under `Adonis/Src/Queue`
-   * namespace
+   * namespace. The SAME manager instance is used for
+   * `ioc.extend()` calls and for resolving drivers.
    *
    * @method _registerManager
    *
@@ -15,30 +16,17 @@ class QueueProvider extends ServiceProvider {
    */
   _registerManager () {
     const Manager = require('../src/Queue/Manager.js')
-    this.app.manager('Adonis/Src/Queue', new Manager({
-      'redis': 'bee-queue',
-      'rabbitmq': 'rabbit-queue'
-    }))
-  }
 
-  /**
-   * Registers provider under `Adonis/Src/Queue`
-   * namespace.
-   *
-   * @method _registerProvider
-   *
-   * @return {void}
-   *
-   * @private
-   */
-  _registerProvider () {
-    this.app.bind('Adonis/Src/Queue', () => {
-      const Manager = require('../src/Queue/Manager.js')
-
-      return new Manager({
-        'redis': 'bee-queue'
-      })
+    // @NOTE: previously, the instance handed to `this.app.manager()` was not the one returned by
+    //        `use('Adonis/Src/Queue')` (a 2nd Manager without the rabbitmq driver), so neither
+    //        rabbitmq nor drivers added with `ioc.extend()` could ever be used
+    const manager = new Manager({
+      redis: require('../src/Queue/Drivers/Redis.js'),
+      rabbitmq: require('../src/Queue/Drivers/RabbitMQ.js')
     })
+
+    this.app.manager('Adonis/Src/Queue', manager)
+    this.app.singleton('Adonis/Src/Queue', () => manager)
   }
 
   /**
@@ -52,13 +40,30 @@ class QueueProvider extends ServiceProvider {
    * @private
    */
   _registerInstance () {
-    this.app.singleton('Adonis/Addon/Queue', () => {
-      const Config = this.app.use('Adonis/Src/Config')
-      const Exception = this.app.use('Exception')
+    this.app.singleton('Adonis/Addon/Queue', (app) => {
+      const Config = app.use('Adonis/Src/Config')
+      const QueueManager = app.use('Adonis/Src/Queue')
       const Queue = require('../src/Queue/index.js')
 
-      const QueueManager = this.app.use('Adonis/Src/Queue')
-      return new Queue(QueueManager, Exception, Config)
+      let logger = null
+
+      try {
+        logger = app.use('Logger')
+      } catch (error) {
+        logger = null
+      }
+
+      return new Queue(QueueManager, Config, {
+        logger: logger,
+        // @INFO: lets a worker (process) find job classes it never dispatched itself
+        resolver (name) {
+          try {
+            return app.use(`App/Jobs/${name}`)
+          } catch (error) {
+            return null
+          }
+        }
+      })
     })
 
     this.app.alias('Adonis/Addon/Queue', 'Queue')
@@ -73,7 +78,6 @@ class QueueProvider extends ServiceProvider {
    */
   register () {
     this._registerManager()
-    this._registerProvider()
     this._registerInstance()
   }
 
@@ -85,34 +89,26 @@ class QueueProvider extends ServiceProvider {
    * @return {void}
    */
   boot () {
-    const HttpContext = this.app.use('Adonis/Src/HttpContext')
-    const Config = this.app.use('Adonis/Src/Config')
-    const QueueManager = this.app.use('Adonis/Src/Queue')
-
-    const Exception = this.app.use('Exception')
+    const app = this.app
+    const HttpContext = app.use('Adonis/Src/HttpContext')
 
     /**
-     * Adding getter to the HTTP context. Please note the queue
-     * instance...
+     * Adding getter to the HTTP context. Every request shares the
+     * same (singleton) queue instance - a new instance per request
+     * opened new redis connections on each request (and never closed them)
      */
-    HttpContext.getter('queue', function () { // A NEW QUEUE INSTANCE ON EVERY REQUEST [HTTP]
-      let Queue = require('../src/Queue/index.js')
-      // this.request, this.response
-      return new Queue(QueueManager, Exception, Config)
+    HttpContext.getter('queue', function () {
+      return app.use('Adonis/Addon/Queue')
     }, true)
 
     /**
      * Since Websocket is optional, we need to wrap the use
-     * statement inside a try/catch and if user is using
-     * websocket connection, we will initiate sessions
-     * for them
+     * statement inside a try/catch
      */
     try {
-      const WsContext = this.app.use('Adonis/Addons/WsContext')
-      WsContext.getter('queue', function () { // A NEW QUEUE INSTANCE ON EVERY REQUEST [WS]
-        let Queue = require('../src/Queue/index.js')
-        // this.request, this.response
-        return new Queue(QueueManager, Exception, Config)
+      const WsContext = app.use('Adonis/Addons/WsContext')
+      WsContext.getter('queue', function () {
+        return app.use('Adonis/Addon/Queue')
       }, true)
     } catch (error) {}
   }

@@ -9,9 +9,9 @@
  * file that was distributed with this source code.
 */
 
+const path = require('path')
 const { ioc } = require('@adonisjs/fold')
 const GE = require('@adonisjs/generic-exceptions')
-// const drivers = require('./Drivers')
 
 /**
  * The queue manager class is exposed as IoC container
@@ -26,8 +26,8 @@ const GE = require('@adonisjs/generic-exceptions')
  * @class Manager
  */
 class Manager {
-  constructor (defaultDrivers = {}) {
-    this._drivers = defaultDrivers
+  constructor (defaultDrivers) {
+    this._drivers = Object.assign({}, defaultDrivers || {})
   }
 
   /**
@@ -37,14 +37,53 @@ class Manager {
    * @method extend
    *
    * @param  {String} key
-   * @param  {Class} implementation
+   * @param  {Class|String} implementation - driver class, module name or ioc namespace
    *
    * @return {void}
    */
   extend (key, implementation) {
-    if (!this._drivers[key]) {
-      this._drivers[key] = implementation
+    if (!implementation) {
+      throw GE
+        .InvalidArgumentException
+        .invoke(`implementation for queue driver "${key}" not provided`, 500, 'E_INVALID_QUEUE_DRIVER')
     }
+
+    // @NOTE: extending a known driver key used to be silently ignored
+    this._drivers[key] = implementation
+  }
+
+  hasDriver (name) {
+    return !!this._drivers[name]
+  }
+
+  /**
+   * Resolves the driver implementation (class)
+   *
+   * @method resolveDriver
+   *
+   * @param  {String} name
+   *
+   * @return {Function}
+   */
+  resolveDriver (name) {
+    const driver = this._drivers[name]
+
+    if (!driver) {
+      throw GE
+        .InvalidArgumentException
+        .invoke(`${name} is not a valid queue driver`, 500, 'E_INVALID_QUEUE_DRIVER')
+    }
+
+    if (typeof driver !== 'string') {
+      return driver
+    }
+
+    // @HINT: npm module names & file paths are required, anything else is an ioc namespace
+    if (driver.indexOf('/') === -1 || driver.charAt(0) === '@' || driver.charAt(0) === '.' || path.isAbsolute(driver)) {
+      return require(driver)
+    }
+
+    return ioc.use(driver)
   }
 
   /**
@@ -58,26 +97,13 @@ class Manager {
    * @return {Object}
    */
   makeDriverInstance (name, creatorCallback) {
-    const driver = this._drivers[name] || ''
-
-    if (!driver) {
-      throw GE
-        .InvalidArgumentException
-        .invoke(`${name} is not a valid queue driver`, 500, 'E_INVALID_QUEUE_DRIVER')
-    }
-
     if (typeof creatorCallback !== 'function') {
       throw GE
         .InvalidArgumentException
-        .invoke(`creatorCallback not provided`, 500, 'E_INVALID_QUEUE_DRIVER')
+        .invoke('creatorCallback not provided', 500, 'E_INVALID_QUEUE_DRIVER')
     }
 
-    if ((driver.indexOf('/') === -1) ||
-      (driver.charAt(0) === '@')) {
-      return creatorCallback(require(driver))
-    }
-
-    return creatorCallback(ioc.make(driver))
+    return creatorCallback(this.resolveDriver(name))
   }
 }
 

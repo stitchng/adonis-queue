@@ -1,227 +1,339 @@
 'use strict'
 
-const bqScripts = require('bee-queue/lib/lua')
+const debug = require('debug')('adonisjs:queue')
+const Job = require('../Job/index.js')
+const { normalizeJobOptions, runHandle, invokeHook } = require('./helpers')
 
-class Queue {
-  constructor (qManager, Exception, Config) {
-    this.manager = qManager
+const DEFAULT_QUEUE = 'high'
 
-    this._jobUuid = 0
-    this._queuesPool = {}
-    this._currentlySelectedQueueName = null
-    this._dispatchReady = false
+const isJob = function (job) {
+  return !!job &&
+    typeof job === 'object' &&
+    typeof job.handle === 'function' &&
+    typeof job.makeArg === 'function' &&
+    typeof job.setQueueTarget === 'function' &&
+    typeof job.constructor === 'function'
+}
 
-    this.getSetDriver = () => {
-      return Config.get(`queue.driver`)
-    }
-
-    this.getDriverUrl = () => {
-      let driver = this.getSetDriver()
-      return Config.get(`queue.${driver}.url`)
-    }
-
-    this.getByName = (name) => {
-      let driver = this.getSetDriver()
-      return Config.get(`queue.${driver}.${name}`)
-    }
-
-    Exception.handle('HttpException', async () => {
-      try {
-        let that = this
-        let uponDestroy = that.destroyAll()
-
-        await uponDestroy.then($ => {
-          that._queuesPool = {}
-          that._jobUuid = 0
-        })
-      } catch (err) {
-        console.error('@@adonisjs/Queue: Adonis Queue failed to shut down properly', err)
-      }
-    })
+/**
+ * The object returned by `Queue.select(name)`. It is bound to the
+ * selected queue, so concurrent requests can never "steal" each
+ * other's selection (the selection used to be kept as shared state on
+ * the singleton).
+ */
+class QueueSelection {
+  constructor (queue, name, driver) {
+    this.queue = queue
+    this.name = name
+    this.driver = driver
   }
 
-  select (name, driver) {
-    if (!name) {
-      name = 'high'
-    }
-
-    if (!driver) {
-      driver = this.getSetDriver()
-    }
-
-    let _queue = this._queuesPool[name]
-
-    if (!_queue || !!_queue.handler) {
-      _queue = this.manager.makeDriverInstance(driver, (DriverClass) => {
-        return new DriverClass(
-          (driver === 'redis' ? name : this.getDriverUrl()),
-          this.getByName(name)
-        )
-      })
-
-      switch (driver) {
-        case 'redis':
-          _queue.on('ready', () => {
-            console.log(`@@adonisjs/Queue: [Redis] Queue [${name}] now ready`)
-          })
-          _queue.on('error', (err) => {
-            console.error(`@@adonisjs/Queue: [Redis] Queue [${name}] cannot be ready: ERROR; ${err.message}`)
-          })
-          break
-        case 'rabbitmq':
-          _queue.on('connected', () => {
-            // create queues, add halders etc.
-            // this will be called on every reconnection too
-            console.log(`@@adonisjs/Queue: [RabbitMQ] Queue [${name}] now ready`)
-          })
-          break
-      }
-
-      if (driver === 'redis') {
-        this._queuesPool[name] = _queue
-      } else {
-        ;/* this._queuesPool[name] = await _queue.createQueue(name, { durable: false }, (msg, ack) => {
-              console.log(msg.content.toString());
-              ack(null, 'response');
-          }); */
-      }
-    }
-
-    this._dispatchReady = true
-    this._currentlySelectedQueueName = name
-    return this
-  }
-
-  async dispatch (job) {
+  dispatch (job) {
     return this.andDispatch(job)
   }
 
-  async andDispatch (job) {
-    if (typeof job === 'object' &&
-                typeof job.handle === 'function' &&
-                    typeof job.failed === 'function' &&
-                          typeof job.makeArg === 'function' &&
-                            typeof job.constructor === 'function') {
-      if (!this._dispatchReady) {
-        if (job.queue) {
-          this.select(job.queue)
-        } else {
-          this.select() // selects the 'high' priority queue
-        }
+  andDispatch (job) {
+    return this.queue._dispatch(job, this.name, this.driver)
+  }
+
+  getHealthStatus () {
+    return this.queue.connection(this.name, this.driver).checkHealth()
+  }
+
+  ready () {
+    return this.queue.connection(this.name, this.driver).ready()
+  }
+}
+
+class Queue {
+  /**
+   * @param {Manager} qManager
+   * @param {Config} Config
+   * @param {Object} [options]
+   * @param {Function} [options.resolver] - resolves a job class from its name (e.g. via the ioc container)
+   * @param {Object} [options.logger]
+   */
+  constructor (qManager, Config, options) {
+    options = options || {}
+
+    this.manager = qManager
+    this.Config = Config
+    this.logger = options.logger || null
+    this.resolver = typeof options.resolver === 'function' ? options.resolver : null
+
+    this._queuesPool = {}
+    this._jobs = new Map()
+
+    // @NOTE: issue #12 - this class used to register itself as THE `HttpException` handler of the
+    //        app and call `destroy()` on all queues whenever any http exception (e.g. a 404) was
+    //        handled. `destroy()` deletes every job from redis, and the app's own error handling
+    //        was hijacked too. Shutting down is now explicit: see `closeAll()`.
+  }
+
+  getSetDriver () {
+    return this.Config.get('queue.driver') || 'redis'
+  }
+
+  getDriverUrl (driver) {
+    return this.Config.get(`queue.${driver || this.getSetDriver()}.url`)
+  }
+
+  getByName (name, driver) {
+    return this.Config.get(`queue.${driver || this.getSetDriver()}.${name}`)
+  }
+
+  /**
+   * Makes job classes known to the worker (needed only when the worker
+   * cannot resolve them by itself from `App/Jobs/<ClassName>`)
+   *
+   * @param {...Function} jobClasses
+   *
+   * @return {Queue}
+   */
+  register () {
+    Array.prototype.slice.call(arguments).forEach((JobClass) => {
+      if (Array.isArray(JobClass)) {
+        return this.register.apply(this, JobClass)
       }
 
-      this._dispatchReady = false
-
-      let queue = this._queuesPool[this._currentlySelectedQueueName]
-
-      if (queue === undefined || queue === null) {
-        throw new Error('@@adonisjs/Queue: no Queue provided/available (from pool) for operation')
+      if (typeof JobClass !== 'function') {
+        throw new TypeError('@@adonisjs/Queue: only job classes can be registered')
       }
 
-      this._jobUuid += 1
-
-      let _name = this._currentlySelectedQueueName
-      this._currentlySelectedQueueName = null
-
-      let _job = queue.createJob(job.makeArg(job))
-
-      job.setQueueTarget(queue)
-      job.processCalled = false
-
-      job.id = this._jobUuid
-      // See: https://nodejs.org/uk/docs/guides/timers-in-node
-      /* process.nextTick(() => { */
-      setTimeout(function runner () {
-        _job.on('failed', job.failed.bind(job))
-        _job.on('succeeded', job.succeeded.bind(job))
-        _job.on('retrying', job.retrying.bind(job))
-        _job.on('progress', job.progress.bind(job))
-        if (!runner.processCalled) {
-          queue.process(job.handle.bind(job))
-          runner.processCalled = true
-        }
-      }, 500, {})
-
-      return _job.setId(this._jobUuid)
-        .timeout(typeof job.timeOut === 'number' ? job.timeOut : 3000)
-        .backoff('fixed', typeof job.retryUntil === 'number' ? job.retryUntil : 0)
-        .retries(typeof job.retryCount === 'number' ? job.retryCount : 0)
-        .delayUntil(typeof job.delayUntil === 'number' ? job.delayUntil : 0)
-        .save(async (err, $job) => { // See: https://github.com/bee-queue/bee-queue/issues/147
-          if (err) {
-            console.error(`@@adonisjs/Queue: failed in creating job id=${this._jobUuid} on queue: ${_name}`)
-
-            // Known error when redis has not all lua scripts loaded properly
-            if (err.command === 'EVALSHA') {
-              await bqScripts.buildCache(this.getByName(_name))
-              console.info(`@@adonisjs/Queue: successfully reloaded Lua scripts into cache; retrying job creation id=${this._jobUuid}`)
-
-              // try to create job again
-              try {
-                await queue.removeJob(this._jobUuid)
-              } catch (ex) { $job = null } finally {
-                _job = $job || queue.createJob(job.makeArg(job))
-
-                _job.setId(this._jobUuid)
-                  .timeout(job.timeOut || 0)
-                  .backoff('fixed', job.retryUntil || 0)
-                  .retries(job.retryCount || 2)
-                  .delayUntil(job.delayUntil || 0)
-                  .save()
-              }
-            }
-          }
-        })
-    }
-
-    return new Promise((resolve, reject) => {
-      setTimeout(() => {
-        reject(new Error(`@@adonisjs/Queue: [argument] instance not of type [#Job]`))
-      }, 10)
+      this._jobs.set(this._jobKey(JobClass), JobClass)
     })
+
+    return this
   }
 
-  async destroyAll () {
-    // See: https://stackoverflow.com/questions/44410119/in-javascript-does-using-await-inside-a-loop-block-the-loop/44410481
+  _jobKey (JobClass) {
+    return JobClass.jobName || JobClass.name
+  }
 
-    for (let queueName in this._queuesPool) {
-      if (this._queuesPool.hasOwnProperty(queueName)) {
-        let queue = this._queuesPool[queueName]
-        await this.close(queue)
-        await this.destroy(queue)
+  /**
+   * Returns (creating it, if needed) the driver instance for a queue.
+   * One driver instance (connection) exists per queue for the lifetime
+   * of the app, and it starts processing jobs as soon as it is created.
+   *
+   * @param {String} [name]
+   * @param {String} [driver]
+   *
+   * @return {Object}
+   */
+  connection (name, driver) {
+    name = name || DEFAULT_QUEUE
+    driver = driver || this.getSetDriver()
+
+    const key = `${driver}:${name}`
+    let connection = this._queuesPool[key]
+
+    if (!connection) {
+      const config = this.getByName(name, driver)
+
+      if (!config || typeof config !== 'object') {
+        throw new Error(`@@adonisjs/Queue: no config found for queue "${name}" at "queue.${driver}.${name}" (config/queue.js)`)
+      }
+
+      connection = this.manager.makeDriverInstance(driver, (DriverClass) => {
+        return new DriverClass(name, config, {
+          url: this.getDriverUrl(driver),
+          logger: this.logger
+        })
+      })
+
+      this._queuesPool[key] = connection
+
+      // @NOTE: issue #11 & #12 - the worker is started exactly once per queue (not on every dispatch)
+      //        and a dedicated worker process that never dispatches also processes jobs
+      if (typeof connection.process === 'function') {
+        connection.process(this._makeWorker())
+      }
+    }
+
+    return connection
+  }
+
+  select (name, driver) {
+    name = name || DEFAULT_QUEUE
+    driver = driver || this.getSetDriver()
+
+    this.connection(name, driver)
+    return new QueueSelection(this, name, driver)
+  }
+
+  /**
+   * Opens (and starts processing) the given queues. Handy in a
+   * dedicated worker process: `await use('Queue').listen()`
+   *
+   * @param {Array<String>} [names] - defaults to all queues in config
+   *
+   * @return {Promise}
+   */
+  listen (names) {
+    const driver = this.getSetDriver()
+
+    if (!names || !names.length) {
+      const config = this.Config.get(`queue.${driver}`) || {}
+      names = Object.keys(config).filter((key) => key !== 'url' && config[key] && typeof config[key] === 'object')
+    }
+
+    return Promise.all(names.map((name) => this.select(name, driver).ready()))
+  }
+
+  dispatch (job) {
+    return this.andDispatch(job)
+  }
+
+  andDispatch (job) {
+    return this._dispatch(job, null, null)
+  }
+
+  async _dispatch (job, name, driver) {
+    if (!isJob(job)) {
+      throw new TypeError('@@adonisjs/Queue: [argument] instance not of type [#Job]')
+    }
+
+    // @INFO: an explicit `select(name)` takes precedence over the queue getter of the job
+    name = name || job.queue || DEFAULT_QUEUE
+
+    const connection = this.connection(name, driver)
+    const JobClass = job.constructor
+    const jobName = this._jobKey(JobClass)
+
+    if (!this._jobs.has(jobName)) {
+      this._jobs.set(jobName, JobClass)
+    }
+
+    const envelope = {
+      name: jobName,
+      data: job.makeArg(job)
+    }
+
+    const { id } = await connection.dispatch(envelope, normalizeJobOptions(job))
+
+    job.id = id
+    job.setQueueTarget(connection)
+
+    return job
+  }
+
+  _resolveJobClass (name) {
+    if (this._jobs.has(name)) {
+      return this._jobs.get(name)
+    }
+
+    if (this.resolver) {
+      const JobClass = this.resolver(name)
+
+      if (typeof JobClass === 'function') {
+        this._jobs.set(name, JobClass)
+        return JobClass
+      }
+    }
+
+    return null
+  }
+
+  /**
+   * Re-creates a job instance from its payload, so that a job can be
+   * processed by any worker (process), not only by the one that
+   * dispatched it.
+   */
+  _rehydrate (envelope) {
+    if (!envelope || typeof envelope.name !== 'string') {
+      throw new Error('@@adonisjs/Queue: invalid job payload (was it dispatched by an older version of adonisjs-queue?)')
+    }
+
+    const JobClass = this._resolveJobClass(envelope.name)
+
+    if (!JobClass) {
+      throw new Error(`@@adonisjs/Queue: unknown job "${envelope.name}" - make sure it lives at "App/Jobs/${envelope.name}" or register it with Queue.register(...)`)
+    }
+
+    const data = envelope.data || {}
+    const args = Job.getConstructorArgs(JobClass).map((arg) => data[arg])
+
+    return new JobClass(...args)
+  }
+
+  _makeWorker () {
+    return {
+      prepare: (envelope, link, connection) => {
+        const job = this._rehydrate(envelope)
+
+        if (typeof job.makeArg === 'function') {
+          job.makeArg(job)
+        }
+
+        job.id = link.id
+        if (typeof job.setQueueTarget === 'function') {
+          job.setQueueTarget(connection)
+        }
+
+        return job
+      },
+      run: (job, link) => runHandle(job, link),
+      hook: invokeHook
+    }
+  }
+
+  async getHealthStatus (name) {
+    return this.connection(name).checkHealth()
+  }
+
+  /**
+   * Gracefully closes all queues (waits for active jobs). Call it on
+   * shutdown, e.g. `process.on('SIGTERM', () => use('Queue').closeAll())`
+   *
+   * @param {Number} [timeout] - in ms
+   *
+   * @return {Promise}
+   */
+  async closeAll (timeout) {
+    const keys = Object.keys(this._queuesPool)
+
+    for (const key of keys) {
+      const connection = this._queuesPool[key]
+      delete this._queuesPool[key]
+
+      try {
+        await connection.close(timeout || 30000)
+      } catch (error) {
+        debug('failed to close queue %s: %s', key, error.message)
       }
     }
   }
 
-  async getHealthStatus () {
-    let queue = this._currentlySelectedQueueName && this._queuesPool[this._currentlySelectedQueueName]
+  /**
+   * @CHECK: deletes ALL the jobs of every opened queue from the backend
+   */
+  async destroyAll () {
+    const keys = Object.keys(this._queuesPool)
 
-    if (queue === void 0 || queue === null) {
-      throw new Error('@@adonisjs/Queue: no Queue provided/available (from pool) for operation')
+    for (const key of keys) {
+      const connection = this._queuesPool[key]
+      delete this._queuesPool[key]
+      await connection.destroy()
     }
-
-    this._currentlySelectedQueueName = null
-
-    return queue.checkHealth()
   }
 
   async close (queue) {
-    let TIMEOUT = 80 * 1000
-
-    if (queue === void 0 || queue === null) {
+    if (!queue) {
       throw new Error('@@adonisjs/Queue: no Queue provided/available (from pool) for operation')
     }
 
-    return queue.close(TIMEOUT)
+    return queue.close()
   }
 
   async destroy (queue) {
-    if (queue === void 0 || queue === null) {
+    if (!queue) {
       throw new Error('@@adonisjs/Queue: no Queue provided/available (from pool) for operation')
     }
 
     return queue.destroy()
   }
 }
+
+Queue.QueueSelection = QueueSelection
 
 module.exports = Queue

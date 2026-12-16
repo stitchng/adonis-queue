@@ -1,46 +1,45 @@
 'use strict'
 
+/** @type {typeof import('adonisjs-queue/src/Job')} */
 const Job = use('Job')
 
 class {{name}} extends Job {
-  
-    constructor(){
-      super(arguments)
-      
-      this.timeOut = 2000; // seconds: time out for queue
-      this.retryCount = 0; // number of times to retry
-      this.retryUntil = 200; // seconds: retry
-      this.delayUntil = 0; // seconds: delay
-    }
+  get queue () {
+    return '{{queue}}'
+  }
 
-    get queue () {
-        return '{{queue}}'
-    }
+  constructor () {
+    super(arguments)
 
-	async handle(link, done) {
-		// ...
-		console.log(`Job [${this.constructor.name}] - handler called: status=running; id=${this.id} `)
-    }
+    this.timeOut = 100 // seconds: max. time the job can run for (0 = no limit)
+    this.retryCount = 0 // number of times to retry a failed job
+    this.retryUntil = 200 // seconds: delay between 2 retries (0 = retry immediately)
+    this.delayUntil = 0 // seconds from now, a Date or a timestamp in ms (0 = no delay)
+  }
 
-    progress(progress) {
-        // ...
-        console.log(`Job [${this.constructor.name}] - progress:${progress}%: status=running; id=${this.id} `)
-    }
-  
-    failed(error) {
-        // ...
-		console.log(`Job [${this.constructor.name}] - status:failed; id=${this.id} `, error.message)
-	}
-	
-	retrying(error){
-        // ...
-		console.log(`Job [${this.constructor.name}] - status:retrying; id=${this.id} `, error.message)
-	}
+  async handle (link) {
+    // link.data holds the (named) constructor arguments
+    console.log(`Job [${this.constructor.name}] - handler called: status=running; id=${this.id} `)
 
-    succeeded(result){
-        // ...
-        console.log(`Job [${this.constructor.name}] - status:succeeded; id=${this.id} `, result)
-    }
+    // return a value (or throw/reject) - the job succeeds (or fails) when this method settles
+    return true
+  }
+
+  progress (progress) {
+    console.log(`Job [${this.constructor.name}] - progress:${progress}%: status=running; id=${this.id} `)
+  }
+
+  failed (error) {
+    console.log(`Job [${this.constructor.name}] - status:failed; id=${this.id} `, error.message)
+  }
+
+  retrying (error) {
+    console.log(`Job [${this.constructor.name}] - status:retrying; id=${this.id} `, error.message)
+  }
+
+  succeeded (result) {
+    console.log(`Job [${this.constructor.name}] - status:succeeded; id=${this.id} `, result)
+  }
 }
 
 module.exports = {{name}}

@@ -1,14 +1,14 @@
 {
   "name": "adonisjs-queue",
-  "version": "0.1.10",
-  "description": "An addon/plugin package to provide driver-based job queueing services in AdonisJS 4.0+",
+  "version": "0.2.0",
+  "description": "An addon/plugin package to provide driver-based (redis, rabbitmq) job queueing services in AdonisJS 4.1",
   "main": "index.js",
   "files": [
     "src",
     "config",
     "commands",
     "providers",
-    "instruction.js",
+    "instructions.js",
     "instructions.md",
     "index.js"
   ],
@@ -25,6 +25,9 @@
   "keywords": [
     "redis",
     "job",
+    "rabbitmq",
+    "rabbit-queue",
+    "amqp",
     "bee-queue",
     "worker",
     "queue",
@@ -40,13 +43,23 @@
   "standard": {
     "globals": [
       "use",
-      "test"
+      "test",
+      "make"
     ]
   },
   "dependencies": {
-    "@adonisjs/generic-exceptions": "^2.0.1",
-    "bee-queue": "^1.2.3",
-    "debug": "^3.1.2"
+    "@adonisjs/generic-exceptions": "2.0.1",
+    "debug": "3.2.7",
+    "lodash": "4.17.21"
+  },
+  "peerDependencies": {
+    "bee-queue": "^1.7.1",
+    "rabbit-queue": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "rabbit-queue": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "japa": "^2.0.5",
@@ -54,10 +67,12 @@
     "nyc": "^13.0.1",
     "semver": "^5.5.0",
     "coveralls": "^3.0.2",
+    "bee-queue": "1.7.1",
     "standard": "^12.0.1",
-    "@adonisjs/ace": "^5.0.2",
-    "@adonisjs/sink": "^1.0.6",
-    "@adonisjs/fold": "^4.0.9"
+    "@adonisjs/ace": "5.0.2",
+    "@adonisjs/sink": "1.0.17",
+    "@adonisjs/fold": "4.0.9",
+    "rabbit-queue": "5.13.1"
   },
   "repository": {
     "type": "git",

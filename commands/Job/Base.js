@@ -54,11 +54,13 @@ class JobBase extends Command {
   async generateBlueprint (templateFor, name, flags) {
     const generators = require('./Generators')
 
-    options.appRoot = options.appRoot || process.cwd()
+    // @NOTE: `appRoot` used to be written into the shared (module level) options object, so it
+    //        stuck to the first directory the command ever ran in
+    const generatorOptions = Object.assign({}, options, { appRoot: options.appRoot || process.cwd() })
 
     const templateFile = path.join(__dirname, './Generators/templates', `${templateFor}.mustache`)
 
-    const filePath = generators[templateFor].getFilePath(name, options)
+    const filePath = generators[templateFor].getFilePath(name, generatorOptions)
     const data = generators[templateFor].getData(name, flags)
 
     const templateContents = await this.readFile(templateFile, 'utf-8')

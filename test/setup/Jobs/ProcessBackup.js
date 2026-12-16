@@ -1,17 +1,30 @@
 'use strict'
 
 const Job = require('../../../src/Job/index.js')
+const tracker = require('../tracker')
 
 class ProcessBackup extends Job {
-  constructor (backupName) {
+  constructor (backupName, tag) {
     super(arguments)
 
     this.timeOut = 10
   }
 
-  async handle (link, done) {
-    // ....
-    console.log(`Job [${this.constructor.name}] - handler called: status=running; id=${this.id} `)
+  get queue () {
+    return 'low'
+  }
+
+  async handle (link) {
+    tracker.record(this, 'handle', link.data)
+    return `backup:${link.data.backupName}`
+  }
+
+  succeeded (result) {
+    tracker.record(this, 'succeeded', result)
+  }
+
+  failed (error) {
+    tracker.record(this, 'failed', error.message)
   }
 }
 

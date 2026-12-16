@@ -1,3 +1,29 @@
+<a name="0.2.0"></a>
+# 0.2.0 (2026-12-16)
+
+### Fixed
+- Jobs never handled / Redis keys emptied: the `Queue` instance hijacked the app's `HttpException` handler and called `destroy()` (deletes all jobs) on every HTTP error; job ids came from an in-memory counter that restarted per instance, so new jobs collided with stored ones; `backoff('fixed', 0)` threw when `retryUntil` was not set. Related: [Issue #12](https://github.com/stitchng/adonis-queue/issues/12)
+- `Cannot call Queue#process twice` when dispatching several jobs (or job classes) to the same queue: the worker is now started once per queue and routes each job to its own class. Related: [Issue #11](https://github.com/stitchng/adonis-queue/issues/11)
+- Jobs retried / failed although they succeeded: `timeOut` & `retryUntil` are now treated as seconds (as documented), `retryCount: 0` is no longer replaced with 2, `failed()` is no longer called on intermediate retries, and `handle(link, done)` settles with whichever of `done()` or the returned promise comes first. Related: [Issue #9](https://github.com/stitchng/adonis-queue/issues/9)
+- `adonis install adonisjs-queue` did not create `config/queue.js`: `instructions.js` was not published (typo in `package.json` "files"), and install errors were swallowed. Related: [Issue #7](https://github.com/stitchng/adonis-queue/issues/7)
+- Job constructor arguments were not mapped when written in standard style (`constructor (a, b)`)
+- Default job hooks (`progress`, `succeeded`, `failed`) threw `Method Invocation Invalid`
+- A new queue instance (and redis connections) was created on every HTTP request
+- Drivers added with `ioc.extend()` were never used (two different Manager instances)
+- `make:job` remembered the first project directory it ran in; "Job" was stripped from anywhere in the name and names were singularized
+- `package.json` "main" pointed to a file that did not exist
+
+### Feature Added
+- **RabbitMQ** driver (via [rabbit-queue](https://www.npmjs.com/package/rabbit-queue)) with retries, back-off, time-outs and delays
+- Jobs are re-created from their payload in the worker, so dedicated worker processes are supported: `await use('Queue').listen()`
+- `Queue.register(...JobClasses)`, `Queue.closeAll()` for graceful shutdown, `maxConcurrencyJobs` is now honoured
+- Test suite: unit tests, Redis integration tests (real `redis-server`) and RabbitMQ driver tests
+
+### Breaking Changes
+- `timeOut`, `retryUntil` (and numeric `delayUntil` values below an epoch timestamp) are interpreted as **seconds**
+- `dispatch()` / `andDispatch()` resolve with the dispatched job instance (with its `id` set) instead of the bee-queue job
+- Jobs queued by an older version cannot be processed by this version (payload format changed)
+
 <a name="0.1.10"></a>
 # 0.1.10 (2020-04-21)
 

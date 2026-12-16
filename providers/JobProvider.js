@@ -11,11 +11,13 @@ class JobProvider extends ServiceProvider {
    * @return {void}
    */
   register () {
-    this.app.bind('Adonis/Src/Job', () => {
-      const Logger = this.app.use('Logger')
+    this.app.singleton('Adonis/Src/Job', (app) => {
       const Job = require('../src/Job/index.js')
 
-      Job.logger = Logger
+      try {
+        Job.logger = app.use('Logger')
+      } catch (error) {}
+
       return Job
     })
 
@@ -29,9 +31,7 @@ class JobProvider extends ServiceProvider {
    *
    * @return {void}
    */
-  boot () {
-    ;
-  }
+  boot () {}
 }
 
 module.exports = JobProvider

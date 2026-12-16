@@ -11,7 +11,6 @@
 
 const path = require('path')
 const _ = require('lodash')
-const pluralize = require('pluralize')
 const generators = exports = module.exports = {}
 
 generators.job = {
@@ -39,8 +38,10 @@ generators.job = {
    * @return {String}
    */
   getFileName (name) {
-    name = name.replace(/job/ig, '')
-    return pluralize.singular(_.upperFirst(_.camelCase(name)))
+    // @NOTE: only a trailing "Job" suffix is dropped ("JobApplicationMailer" used to become
+    //        "ApplicationMailer") and names are no longer singularized ("SendNews" became "SendNew")
+    const fileName = _.upperFirst(_.camelCase(name)).replace(/(.)Job$/, '$1')
+    return fileName
   },
 
   /**

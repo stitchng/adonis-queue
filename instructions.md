@@ -24,6 +24,10 @@ const aceProviders = [
 
 The configuration is saved inside `config/queue.js` file. Tweak it accordingly.
 
+If the file was not created during `adonis install` (e.g. when installing with `npm i adonisjs-queue`), copy it from `node_modules/adonisjs-queue/config/queue.js` into your `config` directory.
+
+To use the **rabbitmq** driver, also install `rabbit-queue`: `npm i rabbit-queue`.
+
 ## Docs
 
 To find out more, read the docs [here](https://github.com/stitchng/adonis-queue).
